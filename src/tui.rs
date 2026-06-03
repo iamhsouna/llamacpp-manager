@@ -189,10 +189,7 @@ enum ActionResult {
 /// overlay. While a modal is open, only modal-specific keys are handled.
 #[derive(Debug)]
 enum Modal {
-    Confirm {
-        prompt: String,
-        action: Action,
-    },
+    Confirm { prompt: String, action: Action },
     Help,
 }
 
@@ -406,7 +403,11 @@ impl App {
             self.builds_state.select(None);
             return;
         }
-        let i = self.builds_state.selected().unwrap_or(0).min(self.builds.len() - 1);
+        let i = self
+            .builds_state
+            .selected()
+            .unwrap_or(0)
+            .min(self.builds.len() - 1);
         self.builds_state.select(Some(i));
     }
 
@@ -415,7 +416,11 @@ impl App {
             self.presets_state.select(None);
             return;
         }
-        let i = self.presets_state.selected().unwrap_or(0).min(self.presets.len() - 1);
+        let i = self
+            .presets_state
+            .selected()
+            .unwrap_or(0)
+            .min(self.presets.len() - 1);
         self.presets_state.select(Some(i));
     }
 
@@ -521,7 +526,10 @@ impl App {
             KeyCode::Enter => {
                 if let Some(tag) = self.selected_build().map(|b| b.tag.clone()) {
                     if Some(&tag) == self.active_build.as_ref() {
-                        self.flash(format!("{tag} is already the active build"), StatusKind::Info);
+                        self.flash(
+                            format!("{tag} is already the active build"),
+                            StatusKind::Info,
+                        );
                         return;
                     }
                     self.spawn_action(Action::SwitchBuild { tag });
@@ -595,7 +603,10 @@ impl App {
                 if self.server.running {
                     self.spawn_action(Action::Reload);
                 } else {
-                    self.flash("Service is not running — nothing to reload", StatusKind::Warn);
+                    self.flash(
+                        "Service is not running — nothing to reload",
+                        StatusKind::Warn,
+                    );
                 }
             }
             _ => {}
@@ -756,13 +767,17 @@ impl App {
         let line = Line::from(vec![
             Span::styled(
                 "llamacpp-manager ",
-                Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw("│ "),
             Span::raw("build: "),
             Span::styled(
                 active,
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw("  │  server: "),
             server_state,
@@ -801,8 +816,8 @@ impl App {
                 )))
             })
             .collect();
-        let nav = List::new(nav_items)
-            .block(Block::default().borders(Borders::ALL).title(" Panels "));
+        let nav =
+            List::new(nav_items).block(Block::default().borders(Borders::ALL).title(" Panels "));
         f.render_widget(nav, cols[0]);
 
         // Right side.
@@ -832,7 +847,11 @@ impl App {
                     Style::default().fg(Color::DarkGray),
                 )),
             ])
-            .block(Block::default().borders(Borders::ALL).title(" Installed builds "));
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Installed builds "),
+            );
             f.render_widget(p, area);
             return;
         }
@@ -842,7 +861,9 @@ impl App {
             .map(|b| {
                 let marker = if b.is_active { "▶ " } else { "  " };
                 let style = if b.is_active {
-                    Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
@@ -850,12 +871,19 @@ impl App {
                     Span::styled(marker, style),
                     Span::styled(&b.tag, style),
                     Span::raw("  "),
-                    Span::styled(format!("({})", b.size), Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        format!("({})", b.size),
+                        Style::default().fg(Color::DarkGray),
+                    ),
                 ]))
             })
             .collect();
         let list = List::new(items)
-            .block(Block::default().borders(Borders::ALL).title(" Installed builds "))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Installed builds "),
+            )
             .highlight_style(
                 Style::default()
                     .bg(Color::DarkGray)
@@ -931,7 +959,9 @@ impl App {
             Span::raw("Status:  "),
             Span::styled(
                 state_label,
-                Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(state_color)
+                    .add_modifier(Modifier::BOLD),
             ),
         ]));
         if let Some(pid) = self.server.pid {
@@ -985,15 +1015,10 @@ impl App {
         };
 
         // Build the block title as a single Line with multiple Spans.
-        let mut title_spans: Vec<Span> = vec![Span::raw(format!(
-            " Logs · {} ",
-            self.log_path.display()
-        ))];
+        let mut title_spans: Vec<Span> =
+            vec![Span::raw(format!(" Logs · {} ", self.log_path.display()))];
         if self.logs_follow {
-            title_spans.push(Span::styled(
-                " [FOLLOW]",
-                Style::default().fg(Color::Green),
-            ));
+            title_spans.push(Span::styled(" [FOLLOW]", Style::default().fg(Color::Green)));
         }
         if self.logs_follow {
             title_spans.push(Span::styled(" ▼ live", Style::default().fg(Color::Green)));
@@ -1054,12 +1079,17 @@ fn draw_confirm_modal(f: &mut ratatui::Frame, area: Rect, prompt: &str, action: 
     let inner = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
-        .constraints([Constraint::Min(2), Constraint::Length(1), Constraint::Length(1)])
+        .constraints([
+            Constraint::Min(2),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
         .split(popup);
     f.render_widget(block, popup);
 
-    let prompt_p =
-        Paragraph::new(prompt).wrap(Wrap { trim: false }).style(Style::default());
+    let prompt_p = Paragraph::new(prompt)
+        .wrap(Wrap { trim: false })
+        .style(Style::default());
     f.render_widget(prompt_p, inner[0]);
 
     let action_p = Paragraph::new(Line::from(Span::styled(
@@ -1069,9 +1099,17 @@ fn draw_confirm_modal(f: &mut ratatui::Frame, area: Rect, prompt: &str, action: 
     f.render_widget(action_p, inner[1]);
 
     let help = Paragraph::new(Line::from(vec![
-        Span::styled("[y]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "[y]",
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw(" confirm  "),
-        Span::styled("[n/Esc]", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "[n/Esc]",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ),
         Span::raw(" cancel"),
     ]));
     f.render_widget(help, inner[2]);
@@ -1080,20 +1118,20 @@ fn draw_confirm_modal(f: &mut ratatui::Frame, area: Rect, prompt: &str, action: 
 fn draw_help_modal(f: &mut ratatui::Frame, area: Rect) {
     let popup = centered_rect(70, 70, area);
     f.render_widget(Clear, popup);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(Span::styled(
-            " Help ",
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        ));
+    let block = Block::default().borders(Borders::ALL).title(Span::styled(
+        " Help ",
+        Style::default()
+            .fg(Color::Magenta)
+            .add_modifier(Modifier::BOLD),
+    ));
     f.render_widget(block, popup);
 
     let rows: Vec<Line> = vec![
         Line::from(Span::styled(
             "Global",
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Cyan),
         )),
         Line::from("  Tab / Shift+Tab   switch panels"),
         Line::from("  r                refresh data"),
@@ -1102,7 +1140,9 @@ fn draw_help_modal(f: &mut ratatui::Frame, area: Rect) {
         Line::from(""),
         Line::from(Span::styled(
             "Builds",
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Cyan),
         )),
         Line::from("  ↑/↓ or j/k       move selection"),
         Line::from("  Enter            switch the service to the selected build"),
@@ -1110,13 +1150,17 @@ fn draw_help_modal(f: &mut ratatui::Frame, area: Rect) {
         Line::from(""),
         Line::from(Span::styled(
             "Presets",
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Cyan),
         )),
         Line::from("  e                open presets.ini in $EDITOR (TUI suspends)"),
         Line::from(""),
         Line::from(Span::styled(
             "Server",
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Cyan),
         )),
         Line::from("  s                start the service"),
         Line::from("  x                stop the service"),
@@ -1125,7 +1169,9 @@ fn draw_help_modal(f: &mut ratatui::Frame, area: Rect) {
         Line::from(""),
         Line::from(Span::styled(
             "Logs",
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::Cyan),
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .fg(Color::Cyan),
         )),
         Line::from("  f                toggle follow mode"),
         Line::from("  ↑/↓ or j/k       scroll one line"),
@@ -1262,7 +1308,10 @@ mod tests {
         assert_eq!(Action::Start.label(), "Starting service…");
         assert_eq!(Action::Stop.label(), "Stopping service…");
         assert_eq!(
-            Action::SwitchBuild { tag: "b9484".into() }.label(),
+            Action::SwitchBuild {
+                tag: "b9484".into()
+            }
+            .label(),
             "Switching to b9484…"
         );
     }

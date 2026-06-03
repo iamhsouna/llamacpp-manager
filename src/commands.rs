@@ -283,7 +283,9 @@ pub fn perform_start(cfg: &ConfigFile) -> Result<()> {
     })?;
     let binary = cfg.build_binary(&tag);
     if !binary.is_file() {
-        return Err(Error::not_found(format!("active binary missing: {binary:?}")));
+        return Err(Error::not_found(format!(
+            "active binary missing: {binary:?}"
+        )));
     }
     install_unit(cfg, &binary)?;
     mgr.start()?;
@@ -333,14 +335,19 @@ pub fn perform_remove_build(cfg: &ConfigFile, tag: &str, force: bool) -> Result<
     let is_active = active.as_deref() == Some(tag);
 
     if is_active && !force {
-        let next = installed.iter().find(|b| b.tag != tag).map(|b| b.tag.clone());
+        let next = installed
+            .iter()
+            .find(|b| b.tag != tag)
+            .map(|b| b.tag.clone());
         let hint = match next {
             Some(n) => format!(
                 "switch to it first (e.g. `llamacpp-manager build use {n}`) or pass --force."
             ),
             None => "This is the only build. Install another one first.".to_string(),
         };
-        return Err(Error::invalid(format!("build `{tag}` is the active build; {hint}")));
+        return Err(Error::invalid(format!(
+            "build `{tag}` is the active build; {hint}"
+        )));
     }
 
     let switched_to = if is_active {
