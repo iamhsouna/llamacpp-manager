@@ -95,13 +95,21 @@ pub enum BuildCmd {
         /// Build tag (e.g. b9484).
         tag: String,
     },
-    /// Remove an installed build.
-    Remove { tag: String },
+    /// Remove an installed build. If no tag is given, opens a picker.
+    Remove {
+        /// Build tag (e.g. b9484). Omit to pick from a list.
+        tag: Option<String>,
+        /// Allow removing the active build (auto-switches to the newest
+        /// remaining build first and restarts the service).
+        #[arg(long)]
+        force: bool,
+    },
     /// Remove old builds, keeping the N most recent (and the active one).
     Clean {
-        /// Number of recent builds to keep.
-        #[arg(long, default_value_t = 3)]
-        keep: usize,
+        /// Number of recent builds to keep. Defaults to `keep_builds` in
+        /// config.toml.
+        #[arg(long)]
+        keep: Option<usize>,
     },
     /// Path to a build's llama-server binary.
     Path {

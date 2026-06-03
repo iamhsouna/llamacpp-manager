@@ -128,19 +128,12 @@ impl<'a> BuildManager<'a> {
         })
     }
 
-    /// Remove a build directory.
+    /// Remove a build directory. Caller is responsible for ensuring the
+    /// build is not currently active (handled in the command layer).
     pub fn remove(&self, tag: &str) -> Result<()> {
         let dest = self.cfg.build_dir(tag);
         if !dest.is_dir() {
             return Err(Error::not_found(format!("build {tag}")));
-        }
-        // Refuse to remove the active build.
-        if let Some(active) = self.active()? {
-            if active.tag == tag {
-                return Err(Error::invalid(format!(
-                    "build {tag} is the active build; switch to another first"
-                )));
-            }
         }
         std::fs::remove_dir_all(&dest)?;
         Ok(())

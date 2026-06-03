@@ -654,8 +654,10 @@ pub fn cmd_build_list() -> Result<()> {
         );
         return Ok(());
     }
+    let mut total: u64 = 0;
     for b in &builds {
         let size = bm.size_of(&b.tag);
+        total += size;
         let marker = if state.active_tag.as_deref() == Some(&b.tag) {
             "▶"
         } else {
@@ -669,6 +671,16 @@ pub fn cmd_build_list() -> Result<()> {
             out::dim(format!("({size_s}) {}", pretty_path(&b.dir))),
         );
     }
+    println!();
+    println!(
+        "{}",
+        out::info(&format!(
+            "{} build{}, {} on disk",
+            builds.len(),
+            if builds.len() == 1 { "" } else { "s" },
+            human_bytes(total),
+        ))
+    );
     Ok(())
 }
 
@@ -686,52 +698,207 @@ pub fn cmd_build_use(tag: &str) -> Result<()> {
     activate_and_restart(&cfg, tag)
 }
 
-pub fn cmd_build_remove(tag: &str, yes: bool) -> Result<()> {
+pub fn cmd_build_remove(tag: Option<&str>, force: bool, yes: bool) -> Result<()> {
     let cfg = load_cfg()?;
     let bm = BuildManager::new(&cfg);
-    if !bm.list_installed()?.iter().any(|b| b.tag == tag) {
+    let installed = bm.list_installed()?;
+    if installed.is_empty() {
+        println!(
+            "{}",
+            out::warn("No builds installed. Run `llama update` or `llama builds`.")
+        );
+        return Ok(());
+    }
+
+    // Pick the tag interactively if not provided.
+    let tag = match tag {
+        Some(t) => t.to_string(),
+        None => {
+            let pick = dialoguer::Select::new()
+                .with_prompt("Select a build to remove (ESC to cancel)")
+                .items(&installed.iter().map(|b| b.tag.as_str()).collect::<Vec<_>>())
+                .default(0)
+                .interact_opt()
+                .map_err(|e| Error::invalid(format!("input: {e}")))?;
+            match pick {
+                Some(idx) => installed[idx].tag.clone(),
+                None => {
+                    println!("{}", out::warn("Cancelled."));
+                    return Ok(());
+                }
+            }
+        }
+    };
+
+    if !installed.iter().any(|b| b.tag == tag) {
         return Err(Error::not_found(format!("build `{tag}`")));
     }
+
+    // Detect if the requested build is the active one.
+    let active = bm.active()?.map(|b| b.tag);
+    let is_active = active.as_deref() == Some(tag.as_str());
+
+    if is_active && !force {
+        // Suggest the most recent non-active build as a switch target.
+        let next = installed
+            .iter()
+            .find(|b| b.tag != tag)
+            .map(|b| b.tag.clone());
+        let hint = match next {
+            Some(n) => format!(
+                "Run `llama build use {n}` first, or pass --force to auto-switch and remove."
+            ),
+            None => "This is the only build. Install another one first (e.g. `llama update`)."
+                .to_string(),
+        };
+        return Err(Error::invalid(format!(
+            "build `{tag}` is the active build. {hint}"
+        )));
+    }
+
     if !yes
         && !confirm(&format!(
             "Remove build {tag}? This deletes {} on disk.",
-            pretty_path(&cfg.build_dir(tag))
+            pretty_path(&cfg.build_dir(&tag))
         ))?
     {
         println!("{}", out::warn("Cancelled."));
         return Ok(());
     }
-    bm.remove(tag)?;
+
+    // If we're removing the active build, switch to the newest remaining
+    // one first so the service stays running.
+    let switched_to = if is_active {
+        let next = installed.iter().find(|b| b.tag != tag).cloned();
+        match next {
+            Some(n) => {
+                println!(
+                    "{}",
+                    out::step(&format!(
+                        "Switching service to {} before removing {tag}…",
+                        n.tag
+                    ))
+                );
+                activate_and_restart(&cfg, &n.tag)?;
+                Some(n.tag)
+            }
+            None => {
+                return Err(Error::invalid(
+                    "refusing to remove the only build".to_string(),
+                ));
+            }
+        }
+    } else {
+        println!(
+            "{}",
+            out::info(&format!(
+                "Build {tag} is not active; the running service is unaffected."
+            ))
+        );
+        None
+    };
+
+    bm.remove(&tag)?;
     println!("{}", out::ok(&format!("Removed {tag}")));
+    if let Some(n) = switched_to {
+        println!("{}", out::info(&format!("Active build is now {n}.")));
+    }
     Ok(())
 }
 
-pub fn cmd_build_clean(keep: usize, yes: bool) -> Result<()> {
+pub fn cmd_build_clean(keep_arg: Option<usize>, yes: bool) -> Result<()> {
     let cfg = load_cfg()?;
     let bm = BuildManager::new(&cfg);
-    let builds = bm.list_installed()?;
-    let keep = keep.min(builds.len());
-    if builds.len() <= keep {
-        println!("{}", out::ok("Nothing to clean."));
+    let installed = bm.list_installed()?;
+    if installed.is_empty() {
+        println!("{}", out::warn("No builds installed."));
         return Ok(());
     }
-    let to_remove: Vec<String> = builds.iter().skip(keep).map(|b| b.tag.clone()).collect();
-    if !yes {
-        println!("Will remove (keeping {keep} most recent):");
-        for t in &to_remove {
-            println!("  - {}", t);
+
+    // Default to the configured keep_builds, not a hard-coded 3.
+    let keep = keep_arg.unwrap_or(cfg.keep_builds).min(installed.len());
+    let active = bm.active()?.map(|b| b.tag);
+
+    // What would actually be removed? The N oldest (skip the N newest).
+    let to_remove: Vec<String> = installed
+        .iter()
+        .rev() // oldest first (list is newest first)
+        .take(installed.len().saturating_sub(keep))
+        .map(|b| b.tag.clone())
+        .collect();
+
+    if to_remove.is_empty() {
+        let note = match active.as_ref() {
+            Some(a) => format!(" (active: {a})"),
+            None => String::new(),
+        };
+        println!(
+            "{}",
+            out::ok(&format!(
+                "Nothing to clean — already at {keep} most recent{note}."
+            ))
+        );
+        return Ok(());
+    }
+
+    // If the active build would be removed by the keep rule, call that out.
+    let active_kept = active
+        .as_ref()
+        .map(|a| !to_remove.iter().any(|t| t == a))
+        .unwrap_or(true);
+    let active_kept_note = match (active.as_ref(), active_kept) {
+        (Some(a), true) => format!(" ({a} is the active build and will be kept)"),
+        (Some(a), false) => {
+            format!(" ⚠ {a} is the active build and would be removed — pass a larger --keep")
         }
-        if !confirm("Proceed?")? {
+        (None, _) => String::new(),
+    };
+
+    if !yes {
+        println!(
+            "Will remove the following {}{active_kept_note}:",
+            if to_remove.len() == 1 {
+                "build"
+            } else {
+                "builds"
+            }
+        );
+        for t in &to_remove {
+            let active_marker = if active.as_deref() == Some(t.as_str()) {
+                "  (active)"
+            } else {
+                ""
+            };
+            println!("  - {t}{active_marker}");
+        }
+        if !confirm(&format!("Proceed? (keeping {keep} most recent)"))? {
             println!("{}", out::warn("Cancelled."));
             return Ok(());
         }
+    } else if !active_kept_note.is_empty() {
+        println!("{}", out::warn(&active_kept_note));
     }
+
+    let mut removed = 0;
     for t in &to_remove {
-        if let Err(e) = bm.remove(t) {
-            println!("{}", out::err(&format!("remove {t}: {e}")));
+        match bm.remove(t) {
+            Ok(()) => {
+                println!("  {}", out::ok(&format!("removed {t}")));
+                removed += 1;
+            }
+            Err(e) => {
+                println!("{}", out::err(&format!("remove {t}: {e}")));
+            }
         }
     }
-    println!("{}", out::ok("Done"));
+    println!(
+        "{}",
+        out::ok(&format!(
+            "Done: removed {removed} build{}, {} remaining",
+            if removed == 1 { "" } else { "s" },
+            installed.len().saturating_sub(removed),
+        ))
+    );
     Ok(())
 }
 

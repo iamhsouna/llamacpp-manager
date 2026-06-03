@@ -62,7 +62,9 @@ fn real_main(cli: &Cli) -> Result<()> {
         Command::Build(b) => match b {
             BuildCmd::List => cmd::cmd_build_list(),
             BuildCmd::Use { tag } => cmd::cmd_build_use(tag),
-            BuildCmd::Remove { tag } => cmd::cmd_build_remove(tag, cli.yes),
+            BuildCmd::Remove { tag, force } => {
+                cmd::cmd_build_remove(tag.as_deref(), *force, cli.yes)
+            }
             BuildCmd::Clean { keep } => cmd::cmd_build_clean(*keep, cli.yes),
             BuildCmd::Path { tag } => cmd::cmd_build_path(tag.as_deref()),
         },
