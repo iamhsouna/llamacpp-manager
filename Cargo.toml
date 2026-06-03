@@ -50,6 +50,14 @@ shell-words = "1.1"
 ctrlc = "3.4"
 toml = "0.8"
 
+# TUI (optional: gated by the `tui` feature so the default build stays slim)
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"], optional = true }
+crossterm = { version = "0.28", default-features = false, features = ["events"], optional = true }
+
+[features]
+default = []
+tui = ["dep:ratatui", "dep:crossterm"]
+
 [dev-dependencies]
 assert_cmd = "2.0"
 predicates = "3.1"

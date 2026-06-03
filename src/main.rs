@@ -18,6 +18,8 @@ mod presets;
 mod server;
 mod service;
 mod state;
+#[cfg(feature = "tui")]
+mod tui;
 
 use clap::Parser;
 
@@ -85,6 +87,8 @@ fn real_main(cli: &Cli) -> Result<()> {
             ConfigCmd::Get { key } => cmd::cmd_config_get(key),
         },
         Command::Doctor => cmd::cmd_doctor(),
+        #[cfg(feature = "tui")]
+        Command::Tui => cmd::cmd_tui(),
         Command::Completions(CompletionsCmd { shell }) => cmd::cmd_completions(*shell),
     }
 }

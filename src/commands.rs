@@ -76,37 +76,11 @@ fn install_unit(cfg: &ConfigFile, binary: &PathBuf) -> Result<()> {
 }
 
 fn activate_and_restart(cfg: &ConfigFile, tag: &str) -> Result<()> {
-    let binary = cfg.build_binary(tag);
-    if !binary.is_file() {
-        return Err(Error::not_found(format!("binary {binary:?}")));
-    }
-    let mgr = svc();
-    install_unit(cfg, &binary)?;
-
-    // Update state first; restart is best-effort.
-    let state = State {
-        active_tag: Some(tag.to_string()),
-        active_binary: Some(binary.clone()),
-        updated_at: None,
-    };
-    state.save(cfg)?;
-
     println!("\n{}", out::divider());
     println!("  {}", out::section("Activating Build"));
     println!("{}", out::divider());
-
-    if mgr.is_running().is_some() {
-        println!("{}", out::step(&format!("Restarting service with {tag}…")));
-        mgr.restart()?;
-    } else if mgr.is_loaded() {
-        println!("{}", out::step(&format!("Starting service with {tag}…")));
-        mgr.start()?;
-    } else {
-        println!("{}", out::step(&format!("Loading service with {tag}…")));
-        mgr.start()?;
-    }
-
-    if let Some(pid) = mgr.is_running() {
+    perform_switch_build(cfg, tag)?;
+    if let Some(pid) = svc().is_running() {
         println!(
             "{}",
             out::ok(&format!("Running {}", out::green(format!("(PID {pid})"))))
@@ -114,8 +88,6 @@ fn activate_and_restart(cfg: &ConfigFile, tag: &str) -> Result<()> {
     } else {
         println!("{}", out::warn("Process not detected yet — check logs."));
     }
-
-    // Useful info
     let presets_path = cfg.presets_path();
     print_presets_summary(&presets_path);
     print_server_status(cfg);
@@ -267,17 +239,43 @@ fn print_server_status(cfg: &ConfigFile) {
     }
 }
 
-// ── lifecycle commands ────────────────────────────────────────────────
+// ── perform helpers (no printing; used by both the CLI and the TUI) ──
 
-pub fn cmd_start() -> Result<()> {
-    let cfg = load_cfg()?;
+/// Switch the active build to `tag`, installing it first if missing.
+/// Returns the tag that is now active. No printing, no prompts.
+pub fn perform_switch_build(cfg: &ConfigFile, tag: &str) -> Result<String> {
+    let bm = BuildManager::new(cfg);
+    let binary = cfg.build_binary(tag);
+    if !binary.is_file() {
+        bm.install(tag)?;
+    }
+    let binary = cfg.build_binary(tag);
+    if !binary.is_file() {
+        return Err(Error::not_found(format!("binary {binary:?}")));
+    }
     let mgr = svc();
-    if let Some(pid) = mgr.is_running() {
-        println!("{}", out::warn(&format!("Already running (PID {pid})")));
+    install_unit(cfg, &binary)?;
+    let state = State {
+        active_tag: Some(tag.to_string()),
+        active_binary: Some(binary.clone()),
+        updated_at: None,
+    };
+    state.save(cfg)?;
+    if mgr.is_running().is_some() {
+        mgr.restart()?;
+    } else {
+        mgr.start()?;
+    }
+    Ok(tag.to_string())
+}
+
+/// Start the service. No-op (returns Ok) if already running.
+pub fn perform_start(cfg: &ConfigFile) -> Result<()> {
+    let mgr = svc();
+    if mgr.is_running().is_some() {
         return Ok(());
     }
-    // Make sure we have a unit file pointing at a real binary.
-    let state = State::load(&cfg)?;
+    let state = State::load(cfg)?;
     let tag = state.active_tag.clone().ok_or_else(|| {
         Error::invalid(
             "no active build. Run `llamacpp-manager builds` or `llamacpp-manager update` first.",
@@ -285,14 +283,119 @@ pub fn cmd_start() -> Result<()> {
     })?;
     let binary = cfg.build_binary(&tag);
     if !binary.is_file() {
+        return Err(Error::not_found(format!("active binary missing: {binary:?}")));
+    }
+    install_unit(cfg, &binary)?;
+    mgr.start()?;
+    Ok(())
+}
+
+/// Stop the service. No-op if not loaded.
+pub fn perform_stop() -> Result<()> {
+    let mgr = svc();
+    if !mgr.is_loaded() {
+        return Ok(());
+    }
+    mgr.stop()?;
+    Ok(())
+}
+
+/// Restart the service. Falls back to start if the service isn't loaded.
+pub fn perform_restart(cfg: &ConfigFile) -> Result<()> {
+    let mgr = svc();
+    if !mgr.is_loaded() {
+        return perform_start(cfg);
+    }
+    mgr.restart()?;
+    Ok(())
+}
+
+/// Reload the unit definition and restart the service.
+pub fn perform_reload() -> Result<()> {
+    let mgr = svc();
+    mgr.reload()?;
+    Ok(())
+}
+
+/// Remove an installed build. If `force` is false, refuses to remove the
+/// active build. If the active build is removed (force == true), switches
+/// to the newest remaining build first. Returns a human-readable summary.
+pub fn perform_remove_build(cfg: &ConfigFile, tag: &str, force: bool) -> Result<String> {
+    let bm = BuildManager::new(cfg);
+    let installed = bm.list_installed()?;
+    if installed.is_empty() {
+        return Err(Error::not_found("no builds installed"));
+    }
+    if !installed.iter().any(|b| b.tag == tag) {
+        return Err(Error::not_found(format!("build `{tag}`")));
+    }
+    let active = bm.active()?.map(|b| b.tag);
+    let is_active = active.as_deref() == Some(tag);
+
+    if is_active && !force {
+        let next = installed.iter().find(|b| b.tag != tag).map(|b| b.tag.clone());
+        let hint = match next {
+            Some(n) => format!(
+                "switch to it first (e.g. `llamacpp-manager build use {n}`) or pass --force."
+            ),
+            None => "This is the only build. Install another one first.".to_string(),
+        };
+        return Err(Error::invalid(format!("build `{tag}` is the active build; {hint}")));
+    }
+
+    let switched_to = if is_active {
+        match installed.iter().find(|b| b.tag != tag).cloned() {
+            Some(n) => {
+                perform_switch_build(cfg, &n.tag)?;
+                Some(n.tag)
+            }
+            None => {
+                return Err(Error::invalid(
+                    "refusing to remove the only build".to_string(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    bm.remove(tag)?;
+    Ok(match switched_to {
+        Some(n) => format!("Removed {tag}; active is now {n}"),
+        None => format!("Removed {tag}"),
+    })
+}
+
+/// Open the presets file in `$EDITOR` (default `vi`). Caller is responsible
+/// for suspending the TUI first if the caller is the TUI.
+pub fn perform_open_presets(cfg: &ConfigFile) -> Result<()> {
+    let path = cfg.presets_path();
+    if !path.is_file() {
         return Err(Error::not_found(format!(
-            "active binary missing: {binary:?}"
+            "presets file: {}",
+            path.display()
         )));
     }
-    install_unit(&cfg, &binary)?;
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+    let status = std::process::Command::new(&editor).arg(&path).status()?;
+    if !status.success() {
+        return Err(Error::service(format!("$EDITOR exited {status}")));
+    }
+    Ok(())
+}
+
+// ── lifecycle commands ────────────────────────────────────────────────
+
+pub fn cmd_start() -> Result<()> {
+    let cfg = load_cfg()?;
+    let mgr = svc();
+    if mgr.is_running().is_some() {
+        println!("{}", out::warn("Already running"));
+        return Ok(());
+    }
     println!("{}", out::step("Starting service…"));
-    mgr.start()?;
-    if let Some(pid) = mgr.is_running() {
+    perform_start(&cfg)?;
+    if let Some(pid) = svc().is_running() {
         println!(
             "{}",
             out::ok(&format!("Started {}", out::green(format!("(PID {pid})"))))
@@ -314,8 +417,8 @@ pub fn cmd_stop() -> Result<()> {
         Some(p) => println!("{}", out::step(&format!("Stopping service (PID {p})…"))),
         None => println!("{}", out::step("Unloading service…")),
     }
-    mgr.stop()?;
-    if !mgr.is_loaded() {
+    perform_stop()?;
+    if !svc().is_loaded() {
         println!("{}", out::ok("Stopped"));
     } else {
         println!(
@@ -328,14 +431,12 @@ pub fn cmd_stop() -> Result<()> {
 
 pub fn cmd_restart() -> Result<()> {
     let cfg = load_cfg()?;
-    let mgr = svc();
-    if !mgr.is_loaded() {
-        // Treat as start
+    if !svc().is_loaded() {
         return cmd_start();
     }
     println!("{}", out::step("Restarting…"));
-    mgr.restart()?;
-    if let Some(pid) = mgr.is_running() {
+    perform_restart(&cfg)?;
+    if let Some(pid) = svc().is_running() {
         println!(
             "{}",
             out::ok(&format!("Restarted {}", out::green(format!("(PID {pid})"))))
@@ -348,10 +449,9 @@ pub fn cmd_restart() -> Result<()> {
 }
 
 pub fn cmd_reload() -> Result<()> {
-    let mgr = svc();
     println!("{}", out::step("Reloading unit and restarting…"));
-    mgr.reload()?;
-    if let Some(pid) = mgr.is_running() {
+    perform_reload()?;
+    if let Some(pid) = svc().is_running() {
         println!(
             "{}",
             out::ok(&format!("Reloaded {}", out::green(format!("(PID {pid})"))))
@@ -712,16 +812,17 @@ pub fn cmd_build_list() -> Result<()> {
 
 pub fn cmd_build_use(tag: &str) -> Result<()> {
     let cfg = load_cfg()?;
-    let bm = BuildManager::new(&cfg);
-    let binary = cfg.build_binary(tag);
-    if !binary.is_file() {
+    if !cfg.build_binary(tag).is_file() {
         println!(
             "{}",
             out::step(&format!("Build {tag} not installed; downloading…"))
         );
-        bm.install(tag)?;
     }
-    activate_and_restart(&cfg, tag)
+    println!("{}", out::step(&format!("Switching to {tag}…")));
+    perform_switch_build(&cfg, tag)?;
+    println!("{}", out::ok(&format!("Active build: {tag}")));
+    print_server_status(&cfg);
+    Ok(())
 }
 
 pub fn cmd_build_remove(tag: Option<&str>, force: bool, yes: bool) -> Result<()> {
@@ -758,16 +859,10 @@ pub fn cmd_build_remove(tag: Option<&str>, force: bool, yes: bool) -> Result<()>
         }
     };
 
-    if !installed.iter().any(|b| b.tag == tag) {
-        return Err(Error::not_found(format!("build `{tag}`")));
-    }
-
-    // Detect if the requested build is the active one.
     let active = bm.active()?.map(|b| b.tag);
     let is_active = active.as_deref() == Some(tag.as_str());
 
     if is_active && !force {
-        // Suggest the most recent non-active build as a switch target.
         let next = installed
             .iter()
             .find(|b| b.tag != tag)
@@ -794,43 +889,8 @@ pub fn cmd_build_remove(tag: Option<&str>, force: bool, yes: bool) -> Result<()>
         return Ok(());
     }
 
-    // If we're removing the active build, switch to the newest remaining
-    // one first so the service stays running.
-    let switched_to = if is_active {
-        let next = installed.iter().find(|b| b.tag != tag).cloned();
-        match next {
-            Some(n) => {
-                println!(
-                    "{}",
-                    out::step(&format!(
-                        "Switching service to {} before removing {tag}…",
-                        n.tag
-                    ))
-                );
-                activate_and_restart(&cfg, &n.tag)?;
-                Some(n.tag)
-            }
-            None => {
-                return Err(Error::invalid(
-                    "refusing to remove the only build".to_string(),
-                ));
-            }
-        }
-    } else {
-        println!(
-            "{}",
-            out::info(&format!(
-                "Build {tag} is not active; the running service is unaffected."
-            ))
-        );
-        None
-    };
-
-    bm.remove(&tag)?;
-    println!("{}", out::ok(&format!("Removed {tag}")));
-    if let Some(n) = switched_to {
-        println!("{}", out::info(&format!("Active build is now {n}.")));
-    }
+    let summary = perform_remove_build(&cfg, &tag, force)?;
+    println!("{}", out::ok(&summary));
     Ok(())
 }
 
@@ -1281,6 +1341,11 @@ fn check(label: &str, cond: bool, ok_count: &mut usize, warn_count: &mut usize) 
         println!("{} {}", out::red("✖"), label);
         *warn_count += 1;
     }
+}
+
+#[cfg(feature = "tui")]
+pub fn cmd_tui() -> Result<()> {
+    crate::tui::run()
 }
 
 pub fn cmd_completions(shell: Shell) -> Result<()> {

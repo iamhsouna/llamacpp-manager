@@ -3,6 +3,44 @@
 All notable changes to `llamacpp-manager` are documented here. Versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Interactive TUI dashboard** — new optional `tui` feature, gated by a
+  Cargo feature so the default binary stays slim. Build with
+  `cargo install --path . --features tui` and run
+  `llamacpp-manager tui` to get a live, keyboard-driven view of
+  installed builds, configured presets, server status (PID, health,
+  loaded models), and a tailing log pane, with full action parity
+  with the CLI.
+  - **Builds** — `Enter` to switch the active build, `d` to remove
+    one (asks first via a confirmation modal).
+  - **Presets** — `e` to open `presets.ini` in `$EDITOR` (TUI
+    suspends, then resumes).
+  - **Server** — `s` start, `x` stop, `t` restart, `l` reload. All
+    actions run on a background thread; the UI shows a `⋯ working`
+    indicator and flashes the result.
+  - **Logs** — `f` toggles follow mode, `↑`/`↓`/`PgUp`/`PgDn` scroll,
+    `Home`/`End` jump to top/bottom.
+  - **Global** — `Tab`/`Shift+Tab` switch panels, `r` refresh, `?`
+    help overlay, `q`/`Esc`/`Ctrl-C` quit.
+  - Data refreshes automatically every 2 s. Powered by `ratatui
+    0.29` + `crossterm 0.28`.
+  - All long-running actions run on a background thread and post
+    their result back via `mpsc`. Errors are surfaced as flash
+    messages and never crash the TUI.
+
+### Changed
+
+- **`commands.rs` refactored** to expose non-printing `perform_*`
+  helpers (`perform_start`, `perform_stop`, `perform_restart`,
+  `perform_reload`, `perform_switch_build`, `perform_remove_build`,
+  `perform_open_presets`). The existing `cmd_*` functions are now
+  thin wrappers that print success/failure using the same UX as
+  before. This is what makes the TUI's action system possible
+  without duplicating logic. No CLI-visible behavior change.
+
 ## [0.1.2] — 2026-06-03
 
 ### Fixed

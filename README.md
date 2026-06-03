@@ -24,6 +24,8 @@ $ llamacpp-manager builds
   bash script; imports the active build on first run
 - **XDG-aware paths** under `$HOME`; override with `LLAMA_HOME`
 - **Shell completions** for bash, zsh, fish, powershell, elvish
+- **Interactive TUI dashboard** *(optional, `--features tui`)* — live view of
+  builds, presets, server status, and a log tail, with keyboard navigation
 - **Zero runtime Python** — everything is native Rust
 
 ## Install
@@ -57,7 +59,12 @@ sudo mv /tmp/llamacpp-manager /usr/local/bin/
 ```sh
 git clone https://github.com/iamhsouna/llamacpp-manager.git
 cd llamacpp-manager
+
+# Minimal build (no TUI):
 cargo install --path .
+
+# With the interactive TUI dashboard (`llamacpp-manager tui`):
+cargo install --path . --features tui
 ```
 
 Requires Rust 1.75+.
@@ -96,6 +103,9 @@ llamacpp-manager build clean --keep 3
 llamacpp-manager start
 llamacpp-manager stop
 llamacpp-manager restart
+
+# Interactive TUI dashboard (requires the `tui` feature)
+llamacpp-manager tui
 ```
 
 ## Configuration

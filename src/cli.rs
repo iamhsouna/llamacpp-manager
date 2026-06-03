@@ -62,6 +62,9 @@ pub enum Command {
     Config(ConfigCmd),
     /// Verify the installation is healthy.
     Doctor,
+    /// Launch the interactive TUI dashboard.
+    #[cfg(feature = "tui")]
+    Tui,
     /// Generate shell completions.
     Completions(CompletionsCmd),
 }
