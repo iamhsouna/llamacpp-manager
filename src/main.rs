@@ -1,4 +1,4 @@
-//! `llama` CLI entry point.
+//! `llamacpp-manager` CLI entry point.
 
 // Public methods on a CLI binary are part of the API surface; silence the
 // "never used" warnings for items that are wired through traits or kept for

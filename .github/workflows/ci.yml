@@ -47,16 +47,16 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-latest
-            archive: llama-macos-arm64.tar.xz
+            archive: llamacpp-manager-macos-arm64.tar.xz
           - target: x86_64-apple-darwin
             os: macos-15-intel
-            archive: llama-macos-x64.tar.xz
+            archive: llamacpp-manager-macos-x64.tar.xz
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-            archive: llama-linux-x64.tar.xz
+            archive: llamacpp-manager-linux-x64.tar.xz
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
-            archive: llama-linux-arm64.tar.xz
+            archive: llamacpp-manager-linux-arm64.tar.xz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -66,10 +66,10 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/llama dist/llama
+          cp target/${{ matrix.target }}/release/llamacpp-manager dist/llamacpp-manager
           cp README.md dist/README.md
           cp LICENSE dist/LICENSE
-          tar -cJf ${{ matrix.archive }} -C dist llama README.md LICENSE
+          tar -cJf ${{ matrix.archive }} -C dist llamacpp-manager README.md LICENSE
       - name: Upload
         uses: actions/upload-artifact@v4
         with:

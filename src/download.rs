@@ -20,7 +20,7 @@ pub struct Downloader {
 impl Downloader {
     pub fn new() -> Result<Self> {
         let client = reqwest::blocking::Client::builder()
-            .user_agent(concat!("llama-cli/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("llamacpp-manager/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(600))
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()?;

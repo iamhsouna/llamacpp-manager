@@ -170,15 +170,18 @@ pub fn default_home() -> PathBuf {
         return legacy;
     }
     if cfg!(target_os = "macos") {
-        directories::ProjectDirs::from("ai", "llama", "llama")
+        directories::ProjectDirs::from("com", "iamhsouna", "llamacpp-manager")
             .map(|p| p.data_dir().to_path_buf())
             .unwrap_or_else(|| {
                 directories::UserDirs::new()
-                    .map(|u| u.home_dir().join("Library/Application Support/llama"))
-                    .unwrap_or_else(|| PathBuf::from("~/.llama"))
+                    .map(|u| {
+                        u.home_dir()
+                            .join("Library/Application Support/llamacpp-manager")
+                    })
+                    .unwrap_or_else(|| PathBuf::from("~/.llamacpp-manager"))
             })
     } else {
-        directories::ProjectDirs::from("ai", "llama", "llama")
+        directories::ProjectDirs::from("com", "iamhsouna", "llamacpp-manager")
             .map(|p| p.data_dir().to_path_buf())
             .unwrap_or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
@@ -186,8 +189,8 @@ pub fn default_home() -> PathBuf {
                     .or_else(|| {
                         directories::UserDirs::new().map(|u| u.home_dir().join(".local/share"))
                     })
-                    .map(|p| p.join("llama"))
-                    .unwrap_or_else(|| PathBuf::from("~/.llama"))
+                    .map(|p| p.join("llamacpp-manager"))
+                    .unwrap_or_else(|| PathBuf::from("~/.llamacpp-manager"))
             })
     }
 }
@@ -282,16 +285,16 @@ mod tests {
     #[test]
     fn build_paths_under_home() {
         let cfg = ConfigFile {
-            home: PathBuf::from("/tmp/llama-test"),
+            home: PathBuf::from("/tmp/llamacpp-manager-test"),
             ..ConfigFile::default()
         };
         assert_eq!(
             cfg.build_dir("b1234"),
-            PathBuf::from("/tmp/llama-test/builds/llama-b1234")
+            PathBuf::from("/tmp/llamacpp-manager-test/builds/llama-b1234")
         );
         assert_eq!(
             cfg.build_binary("b1234"),
-            PathBuf::from("/tmp/llama-test/builds/llama-b1234/llama-server")
+            PathBuf::from("/tmp/llamacpp-manager-test/builds/llama-b1234/llama-server")
         );
     }
 }

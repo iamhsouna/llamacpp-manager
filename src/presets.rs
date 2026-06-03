@@ -93,7 +93,7 @@ impl PresetsFile {
             std::fs::create_dir_all(parent)?;
         }
         let mut out = String::new();
-        out.push_str("# Managed by `llama preset`. Edit with `llama preset edit <name>`.\n");
+        out.push_str("# Managed by `llamacpp-manager preset`. Edit with `llamacpp-manager preset edit <name>`.\n");
         for p in &self.presets {
             out.push_str(&format!("\n[{}]\n", p.name));
             for (k, v) in &p.kv {

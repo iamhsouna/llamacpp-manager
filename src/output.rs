@@ -80,7 +80,10 @@ pub fn banner() -> Vec<String> {
         out.push(format!("{}", style(line).magenta().bold()));
     }
     out.push(String::new());
-    out.push(format!("  {}", style("llama.cpp swiss-army knife").dim()));
+    out.push(format!(
+        "  {}",
+        style("llamacpp-manager — a llama.cpp swiss-army knife").dim()
+    ));
     out.push(String::new());
     out
 }

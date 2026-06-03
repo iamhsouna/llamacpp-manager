@@ -1,7 +1,35 @@
 # Changelog
 
-All notable changes to `llama` are documented here. Versions follow
-[Semantic Versioning](https://semver.org/).
+All notable changes to `llamacpp-manager` are documented here. Versions
+follow [Semantic Versioning](https://semver.org/).
+
+## [0.1.1] — 2026-06-03
+
+### Changed
+
+- **Renamed the binary** from `llama` to `llamacpp-manager` to avoid
+  collision with upstream llama.cpp and other projects that ship a
+  `llama` CLI. The release tarball names and the crate name also
+  follow the new name (`llamacpp-manager-macos-arm64.tar.xz`, etc.).
+- **XDG data directory** moved to
+  `~/Library/Application Support/llamacpp-manager` (macOS) and
+  `${XDG_DATA_HOME:-~/.local/share}/llamacpp-manager` (Linux). The
+  legacy `~/custom-llama` detection still works.
+- **User-facing help text** updated to reference the new binary name
+  (e.g. `Run llamacpp-manager build use <other>` instead of
+  `Run llama build use <other>`).
+- **Service label and unit name** (`com.llamacpp.server`,
+  `llamacpp.service`) intentionally kept — they are unambiguous
+  upstream conventions and do not collide with the renamed binary.
+
+### Notes
+
+- Existing `presets.ini` files and the active build are picked up
+  automatically by the legacy-detection path; no manual migration
+  is required when upgrading from 0.1.0.
+- `0.1.0` was the first public release and is preserved on the
+  Releases page for reference, but `0.1.1` is the recommended
+  install target.
 
 ## [0.1.0] — 2026-06-03
 

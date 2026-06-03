@@ -5,7 +5,7 @@ use predicates::prelude::*;
 
 fn isolated_cmd() -> Command {
     let dir = tempfile::tempdir().unwrap();
-    let mut cmd = Command::cargo_bin("llama").unwrap();
+    let mut cmd = Command::cargo_bin("llamacpp-manager").unwrap();
     cmd.env("LLAMA_HOME", dir.path())
         .env("HOME", dir.path())
         .env_remove("GITHUB_TOKEN");
@@ -50,7 +50,7 @@ fn completions_bash_emits_script() {
         .args(["completions", "bash"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("_llama"));
+        .stdout(predicate::str::contains("_llamacpp"));
 }
 
 #[test]

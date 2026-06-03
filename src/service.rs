@@ -338,7 +338,7 @@ impl ServiceManager for SystemdUserService {
         };
         let body = format!(
             r#"[Unit]
-Description=llama.cpp server (managed by llama CLI)
+Description=llama.cpp server (managed by llamacpp-manager)
 After=network-online.target
 Wants=network-online.target
 

@@ -1,4 +1,4 @@
-//! Typed errors for the `llama` CLI.
+//! Typed errors for the `llamacpp-manager` CLI.
 
 use std::path::Path;
 use thiserror::Error;

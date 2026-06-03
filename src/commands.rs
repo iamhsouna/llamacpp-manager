@@ -145,7 +145,7 @@ fn print_presets_summary(path: &Path) {
             if pf.presets.is_empty() {
                 println!(
                     "{}",
-                    out::warn("No presets defined. Run `llama preset add`.")
+                    out::warn("No presets defined. Run `llamacpp-manager preset add`.")
                 );
                 return;
             }
@@ -232,7 +232,7 @@ fn print_server_status(cfg: &ConfigFile) {
             "{}",
             out::warn(&format!("HTTP not reachable on port {}", cfg.port))
         );
-        println!("{}", out::info("Tail logs with `llama logs`"));
+        println!("{}", out::info("Tail logs with `llamacpp-manager logs`"));
         return;
     }
     println!(
@@ -256,7 +256,7 @@ fn print_server_status(cfg: &ConfigFile) {
                 out::dim("none yet (server still loading)")
             ))
         );
-        println!("{}", out::info("Tail logs with `llama logs`"));
+        println!("{}", out::info("Tail logs with `llamacpp-manager logs`"));
         return;
     }
     for m in &status.models {
@@ -279,7 +279,9 @@ pub fn cmd_start() -> Result<()> {
     // Make sure we have a unit file pointing at a real binary.
     let state = State::load(&cfg)?;
     let tag = state.active_tag.clone().ok_or_else(|| {
-        Error::invalid("no active build. Run `llama builds` or `llama update` first.")
+        Error::invalid(
+            "no active build. Run `llamacpp-manager builds` or `llamacpp-manager update` first.",
+        )
     })?;
     let binary = cfg.build_binary(&tag);
     if !binary.is_file() {
@@ -650,7 +652,9 @@ pub fn cmd_build_list() -> Result<()> {
     if builds.is_empty() {
         println!(
             "{}",
-            out::warn("No builds installed. Run `llama update` or `llama builds`.")
+            out::warn(
+                "No builds installed. Run `llamacpp-manager update` or `llamacpp-manager builds`."
+            )
         );
         return Ok(());
     }
@@ -705,7 +709,9 @@ pub fn cmd_build_remove(tag: Option<&str>, force: bool, yes: bool) -> Result<()>
     if installed.is_empty() {
         println!(
             "{}",
-            out::warn("No builds installed. Run `llama update` or `llama builds`.")
+            out::warn(
+                "No builds installed. Run `llamacpp-manager update` or `llamacpp-manager builds`."
+            )
         );
         return Ok(());
     }
@@ -746,9 +752,9 @@ pub fn cmd_build_remove(tag: Option<&str>, force: bool, yes: bool) -> Result<()>
             .map(|b| b.tag.clone());
         let hint = match next {
             Some(n) => format!(
-                "Run `llama build use {n}` first, or pass --force to auto-switch and remove."
+                "Run `llamacpp-manager build use {n}` first, or pass --force to auto-switch and remove."
             ),
-            None => "This is the only build. Install another one first (e.g. `llama update`)."
+            None => "This is the only build. Install another one first (e.g. `llamacpp-manager update`)."
                 .to_string(),
         };
         return Err(Error::invalid(format!(
@@ -932,7 +938,10 @@ pub fn cmd_preset_list() -> Result<()> {
     );
     println!("{}", out::divider());
     if pf.presets.is_empty() {
-        println!("{}", out::warn("No presets. Run `llama preset add`."));
+        println!(
+            "{}",
+            out::warn("No presets. Run `llamacpp-manager preset add`.")
+        );
         return Ok(());
     }
     for (i, p) in pf.presets.iter().enumerate() {
@@ -1144,7 +1153,7 @@ pub fn cmd_doctor() -> Result<()> {
     let mgr = svc();
     let mut ok_count = 0usize;
     let mut warn_count = 0usize;
-    println!("\n{}", out::section("llama doctor"));
+    println!("\n{}", out::section("doctor"));
     println!("{}", out::divider());
 
     check(
@@ -1256,7 +1265,7 @@ pub fn cmd_completions(shell: Shell) -> Result<()> {
     use clap::CommandFactory;
     use std::io::Write;
     let mut cmd = Cli::command();
-    let bin = "llama";
+    let bin = "llamacpp-manager";
     let mut script: Vec<u8> = Vec::new();
     match shell {
         Shell::Bash => {

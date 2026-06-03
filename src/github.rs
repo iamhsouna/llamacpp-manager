@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 const API: &str = "https://api.github.com/repos/ggml-org/llama.cpp";
-const UA: &str = concat!("llama-cli/", env!("CARGO_PKG_VERSION"));
+const UA: &str = concat!("llamacpp-manager/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Asset {

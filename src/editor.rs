@@ -1,4 +1,4 @@
-//! Interactive wizard for `llama preset add` and `llama preset edit`.
+//! Interactive wizard for `llamacpp-manager preset add` and `llamacpp-manager preset edit`.
 //!
 //! Uses `dialoguer` for the prompts so it works over plain terminals (no TUI
 //! library to drag in). All input is keyboard-driven, and the wizard is

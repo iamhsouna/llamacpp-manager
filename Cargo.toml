@@ -1,6 +1,6 @@
 [package]
-name = "llama"
-version = "0.1.0"
+name = "llamacpp-manager"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.75"
 description = "Swiss-army knife CLI for llama.cpp: manage builds, presets, and the server"
@@ -9,7 +9,7 @@ repository = "https://github.com/iamhsouna/llamacpp-manager"
 homepage = "https://github.com/iamhsouna/llamacpp-manager"
 
 [[bin]]
-name = "llama"
+name = "llamacpp-manager"
 path = "src/main.rs"
 
 [dependencies]

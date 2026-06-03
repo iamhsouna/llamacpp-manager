@@ -4,7 +4,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "llama",
+    name = "llamacpp-manager",
     version,
     about = "Swiss-army knife CLI for llama.cpp",
     long_about = "Manage llama.cpp builds, presets, and the running server. \
