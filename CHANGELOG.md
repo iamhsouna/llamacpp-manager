@@ -5,6 +5,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-06-03
+
 ### Added
 
 - **Interactive TUI dashboard** — new optional `tui` feature, gated by a
