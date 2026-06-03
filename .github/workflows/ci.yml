@@ -39,6 +39,8 @@ jobs:
     name: release
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +49,7 @@ jobs:
             os: macos-latest
             archive: llama-macos-arm64.tar.xz
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             archive: llama-macos-x64.tar.xz
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
