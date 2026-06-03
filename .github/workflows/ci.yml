@@ -10,6 +10,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  RING_PREGENERATE_ASM: "1"
 
 jobs:
   test:
@@ -39,7 +40,7 @@ jobs:
     name: release
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -65,14 +66,17 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
       - name: Package
         run: |
-          cd target/${{ matrix.target }}/release
-          tar -cJf ${{ matrix.archive }} llama README.md LICENSE
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/llama dist/llama
+          cp README.md dist/README.md
+          cp LICENSE dist/LICENSE
+          tar -cJf ${{ matrix.archive }} -C dist llama README.md LICENSE
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}
-          path: target/${{ matrix.target }}/release/${{ matrix.archive }}
+          path: ${{ matrix.archive }}
       - name: Attach to release
         uses: softprops/action-gh-release@v2
         with:
-          files: target/${{ matrix.target }}/release/${{ matrix.archive }}
+          files: ${{ matrix.archive }}
