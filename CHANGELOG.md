@@ -3,6 +3,30 @@
 All notable changes to `llamacpp-manager` are documented here. Versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] — 2026-06-03
+
+### Fixed
+
+- **`llamacpp-manager update` now falls back** to the most recent
+  release whose assets are actually uploaded, instead of erroring out
+  on a freshly-published tag whose binaries are still being prepared
+  upstream. The output clearly calls out the fallback, e.g.:
+
+  ```
+  Latest release: b9490
+  ⚠  b9491 is the newest tag but has no macos-arm64 assets yet
+     — using b9490 instead.
+  ```
+
+- **`llamacpp-manager builds --latest` now skips** releases with no
+  matching asset, instead of silently picking one and failing later
+  in the install path.
+
+### Tests
+
+- Three new unit tests in `github::latest_with_asset` cover the
+  empty-head-release case, the all-empty case, and the happy path.
+
 ## [0.1.1] — 2026-06-03
 
 ### Changed

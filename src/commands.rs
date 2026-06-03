@@ -11,7 +11,7 @@ use crate::config::ConfigFile;
 use crate::download::human_bytes;
 use crate::editor;
 use crate::error::{pretty_path, Error, Result};
-use crate::github::Client;
+use crate::github::{Client, Platform};
 use crate::output as out;
 use crate::presets::{self, PresetSummary, PresetsFile};
 use crate::server::ServerClient;
@@ -500,13 +500,35 @@ pub fn cmd_update() -> Result<()> {
     println!("\n{}", out::section("Fetching latest release"));
     println!("{}", out::divider());
     let client = Client::new()?;
-    let releases = client.list_releases(1)?;
-    let rel = releases.first().ok_or_else(|| Error::api("no releases"))?;
+    let platform = Platform::detect();
+    // Fetch the last few releases so we can fall back to the most
+    // recent one whose assets are actually uploaded. The newest
+    // upstream tag is often a 0-asset placeholder while the binaries
+    // are still being prepared.
+    let releases = client.list_releases(10)?;
+    let head_tag = releases.first().map(|r| r.tag_name.clone());
+    let rel = crate::github::latest_with_asset(&releases, platform).ok_or_else(|| {
+        Error::api(format!(
+            "no recent {}-compatible release has assets uploaded yet",
+            platform.label()
+        ))
+    })?;
     let tag = rel.tag_name.clone();
     println!(
         "{}",
         out::info(&format!("Latest release: {}", out::bold_str(tag.as_str())))
     );
+    if Some(&tag) != head_tag.as_ref() {
+        if let Some(head) = &head_tag {
+            println!(
+                "{}",
+                out::warn(&format!(
+                    "{head} is the newest tag but has no {} assets yet — using {tag} instead.",
+                    platform.label()
+                ))
+            );
+        }
+    }
 
     let bm = BuildManager::new(&cfg);
     let active = bm.active()?;
@@ -578,11 +600,11 @@ pub fn cmd_builds(args: &BuildsArgs) -> Result<()> {
     }
 
     if args.latest {
-        // pick the first not installed
-        if let Some(r) = releases
-            .iter()
-            .find(|r| !installed.iter().any(|b| b.tag == r.tag_name))
-        {
+        // pick the first not installed AND that has an asset for our platform
+        if let Some(r) = releases.iter().find(|r| {
+            !installed.iter().any(|b| b.tag == r.tag_name)
+                && crate::github::pick_asset(&r.assets, Platform::detect()).is_some()
+        }) {
             return select_and_install(&cfg, &r.tag_name);
         }
         println!(

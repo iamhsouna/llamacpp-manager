@@ -155,6 +155,15 @@ pub fn pick_asset(assets: &[Asset], platform: Platform) -> Option<&Asset> {
         .map(|(_, a)| a)
 }
 
+/// Return the first release in `releases` that has a usable asset for
+/// `platform`. Used to skip upstream tags that are published before
+/// their binaries finish uploading (transient 0-asset state).
+pub fn latest_with_asset(releases: &[Release], platform: Platform) -> Option<&Release> {
+    releases
+        .iter()
+        .find(|r| pick_asset(&r.assets, platform).is_some())
+}
+
 pub struct Client {
     http: reqwest::blocking::Client,
     token: Option<String>,
@@ -290,5 +299,50 @@ mod tests {
         ];
         let pick = pick_asset(&a, Platform::MacosX64).unwrap();
         assert!(pick.name.contains("macos-x64"));
+    }
+
+    fn release(tag: &str, names: &[&str]) -> Release {
+        Release {
+            tag_name: tag.to_string(),
+            name: tag.to_string(),
+            prerelease: false,
+            published_at: None,
+            assets: names.iter().map(|n| asset(n)).collect(),
+        }
+    }
+
+    #[test]
+    fn latest_with_asset_skips_empty_release() {
+        // Reproduces the b9491 case: newest tag has 0 assets while
+        // upstream is still uploading. We should fall back to b9490.
+        let rels = vec![
+            release("b9491", &[]),
+            release(
+                "b9490",
+                &[
+                    "llama-b9490-bin-macos-arm64.tar.gz",
+                    "llama-b9490-bin-macos-x64.tar.gz",
+                ],
+            ),
+            release("b9489", &["llama-b9489-bin-macos-arm64.tar.gz"]),
+        ];
+        let pick = latest_with_asset(&rels, Platform::MacosArm64).unwrap();
+        assert_eq!(pick.tag_name, "b9490");
+    }
+
+    #[test]
+    fn latest_with_asset_returns_none_when_all_empty() {
+        let rels = vec![release("b9491", &[]), release("b9490", &[])];
+        assert!(latest_with_asset(&rels, Platform::MacosArm64).is_none());
+    }
+
+    #[test]
+    fn latest_with_asset_first_has_assets() {
+        let rels = vec![
+            release("b9491", &["llama-b9491-bin-macos-arm64.tar.gz"]),
+            release("b9490", &["llama-b9490-bin-macos-arm64.tar.gz"]),
+        ];
+        let pick = latest_with_asset(&rels, Platform::MacosArm64).unwrap();
+        assert_eq!(pick.tag_name, "b9491");
     }
 }
