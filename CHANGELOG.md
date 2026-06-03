@@ -32,14 +32,16 @@ macOS (arm64, x64) and Linux (arm64, x64).
 - **Polished UX** — colored output, progress bars, confirm prompts,
   natural tag sorting, and total disk usage in `llama build list`.
 - **CI** — fmt / clippy / test on Ubuntu and macOS on every push;
-  cross-compiled release binaries for all four targets are attached to
-  the GitHub release on tag push.
+  release binaries for all four targets (macOS arm64/x64,
+  Linux x64/arm64) are built on native-arch runners and attached
+  to the GitHub release on tag push.
 
 ### Notes
 
-- The CI workflow cross-compiles Linux arm64 from `ubuntu-latest`; the
-  dependency tree is intentionally C-free (rustls, miniz_oxide, etc.)
-  so no cross-toolchain is required.
+- The CI workflow builds each target on a native-arch runner
+  (`macos-latest`, `macos-15-intel`, `ubuntu-latest`, `ubuntu-24.04-arm`),
+  so no cross-compilation is needed; the dependency tree is intentionally
+  C-free (rustls, miniz_oxide, etc.).
 - This is a 0.x release — the public CLI may still evolve before 1.0,
   but the config-file format, state-file format, and asset-selection
   logic are stable.
