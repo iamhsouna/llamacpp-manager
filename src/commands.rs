@@ -1,0 +1,1208 @@
+//! All user-facing command implementations.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use console::style;
+
+use crate::build::BuildManager;
+use crate::cli::*;
+use crate::config::ConfigFile;
+use crate::download::human_bytes;
+use crate::editor;
+use crate::error::{pretty_path, Error, Result};
+use crate::github::Client;
+use crate::output as out;
+use crate::presets::{self, PresetSummary, PresetsFile};
+use crate::server::ServerClient;
+use crate::service::{ServiceManager, UnitSpec};
+use crate::state::State;
+
+// ── helpers ───────────────────────────────────────────────────────────
+
+fn load_cfg() -> Result<ConfigFile> {
+    crate::config::load()
+}
+
+fn load_cfg_with_overrides(home: Option<&str>) -> Result<ConfigFile> {
+    if let Some(h) = home {
+        std::env::set_var("LLAMA_HOME", h);
+    }
+    let mut cfg = load_cfg()?;
+    if let Some(h) = home {
+        cfg.home = crate::config::expand_tilde(h);
+    }
+    cfg.ensure_layout()?;
+    Ok(cfg)
+}
+
+fn svc() -> Box<dyn ServiceManager> {
+    crate::service::detect()
+}
+
+fn build_unit_args(cfg: &ConfigFile) -> Vec<String> {
+    let args = vec![
+        "--models-preset".to_string(),
+        cfg.presets_path().display().to_string(),
+        "--models-max".to_string(),
+        "1".to_string(),
+        "--host".to_string(),
+        cfg.host.clone(),
+        "--port".to_string(),
+        cfg.port.to_string(),
+    ];
+    // (future: read extra args from config; kept empty for now)
+    args
+}
+
+fn install_unit(cfg: &ConfigFile, binary: &PathBuf) -> Result<()> {
+    let mgr = svc();
+    let (out_log, err_log) = mgr.log_paths();
+    // Make sure log dirs exist
+    if let Some(p) = out_log.parent() {
+        std::fs::create_dir_all(p).ok();
+    }
+    let args = build_unit_args(cfg);
+    let spec = UnitSpec {
+        binary,
+        args: &args,
+        working_dir: Some(binary.parent().unwrap_or(&cfg.home)),
+        env: &[],
+        stdout_log: &out_log,
+        stderr_log: &err_log,
+    };
+    mgr.write_unit(&spec)?;
+    Ok(())
+}
+
+fn activate_and_restart(cfg: &ConfigFile, tag: &str) -> Result<()> {
+    let binary = cfg.build_binary(tag);
+    if !binary.is_file() {
+        return Err(Error::not_found(format!("binary {binary:?}")));
+    }
+    let mgr = svc();
+    install_unit(cfg, &binary)?;
+
+    // Update state first; restart is best-effort.
+    let state = State {
+        active_tag: Some(tag.to_string()),
+        active_binary: Some(binary.clone()),
+        updated_at: None,
+    };
+    state.save(cfg)?;
+
+    println!("\n{}", out::divider());
+    println!("  {}", out::section("Activating Build"));
+    println!("{}", out::divider());
+
+    if mgr.is_running().is_some() {
+        println!("{}", out::step(&format!("Restarting service with {tag}…")));
+        mgr.restart()?;
+    } else if mgr.is_loaded() {
+        println!("{}", out::step(&format!("Starting service with {tag}…")));
+        mgr.start()?;
+    } else {
+        println!("{}", out::step(&format!("Loading service with {tag}…")));
+        mgr.start()?;
+    }
+
+    if let Some(pid) = mgr.is_running() {
+        println!(
+            "{}",
+            out::ok(&format!("Running {}", out::green(format!("(PID {pid})"))))
+        );
+    } else {
+        println!("{}", out::warn("Process not detected yet — check logs."));
+    }
+
+    // Useful info
+    let presets_path = cfg.presets_path();
+    print_presets_summary(&presets_path);
+    print_server_status(cfg);
+    Ok(())
+}
+
+fn print_presets_summary(path: &Path) {
+    println!("\n{}", out::divider());
+    println!("  {}", out::section("Configured Models"));
+    if !path.is_file() {
+        println!(
+            "{}",
+            out::warn(&format!(
+                "Presets file not found: {}",
+                out::dim(pretty_path(path))
+            ))
+        );
+        return;
+    }
+    println!(
+        "{}",
+        out::info(&format!("File: {}", out::dim(pretty_path(path))))
+    );
+    println!("{}", out::divider());
+    match PresetsFile::load(path) {
+        Ok(pf) => {
+            if pf.presets.is_empty() {
+                println!(
+                    "{}",
+                    out::warn("No presets defined. Run `llama preset add`.")
+                );
+                return;
+            }
+            for (i, p) in pf.presets.iter().enumerate() {
+                if i > 0 {
+                    println!();
+                }
+                print_preset_row(&PresetSummary::from_preset(p));
+            }
+            println!();
+            println!(
+                "{}",
+                out::info(&format!(
+                    "Total: {} preset(s)",
+                    out::bold_str(pf.presets.len().to_string())
+                ))
+            );
+        }
+        Err(e) => {
+            println!("{}", out::err(&format!("parsing presets: {e}")));
+        }
+    }
+}
+
+fn print_preset_row(s: &PresetSummary) {
+    let status = if s.model_exists {
+        out::green("✔")
+    } else {
+        out::red("✖")
+    };
+    println!("  {} {}", status, style(&s.name).bold());
+    match (&s.model_path, s.model_size) {
+        (Some(p), Some(sz)) => {
+            println!(
+                "      {}  {} {}",
+                out::dim("model:"),
+                p,
+                out::dim(format!("({})", presets::fmt_size(Some(sz))))
+            );
+        }
+        (Some(p), None) => {
+            println!(
+                "      {}  {} {}",
+                out::dim("model:"),
+                p,
+                out::red("(missing)")
+            );
+        }
+        (None, _) => {
+            println!("      {}  {}", out::dim("model:"), out::red("(not set)"));
+        }
+    }
+    if let Some(p) = &s.mmproj_path {
+        let sz = if s.mmproj_exists {
+            presets::fmt_size(s.mmproj_size)
+        } else {
+            "missing".to_string()
+        };
+        let color = if s.mmproj_exists {
+            out::dim(sz)
+        } else {
+            out::red(sz)
+        };
+        println!("      {} {} {}", out::dim("mmproj:"), p, color);
+    }
+    let mut extra_keys: Vec<(&String, &String)> = s.extra.iter().collect();
+    extra_keys.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in extra_keys {
+        println!("      {} {}={}", out::dim("·"), out::dim(k), v);
+    }
+}
+
+fn print_server_status(cfg: &ConfigFile) {
+    println!("\n{}", out::divider());
+    println!(
+        "  {}",
+        out::section(&format!("Server ({}:{})", cfg.host, cfg.port))
+    );
+    println!("{}", out::divider());
+    let sc = ServerClient::new(&cfg.host, cfg.port);
+    let status = sc.snapshot(svc().is_running(), 8);
+    if !status.http_reachable {
+        println!(
+            "{}",
+            out::warn(&format!("HTTP not reachable on port {}", cfg.port))
+        );
+        println!("{}", out::info("Tail logs with `llama logs`"));
+        return;
+    }
+    println!(
+        "{}",
+        out::ok(&format!(
+            "HTTP reachable → {}",
+            out::dim(format!("http://{}:{}", cfg.host, cfg.port))
+        ))
+    );
+    if let Some(pid) = status.pid {
+        println!(
+            "{}",
+            out::info(&format!("PID: {}", out::bold_str(pid.to_string())))
+        );
+    }
+    if status.models.is_empty() {
+        println!(
+            "{}",
+            out::info(&format!(
+                "Loaded model: {}",
+                out::dim("none yet (server still loading)")
+            ))
+        );
+        println!("{}", out::info("Tail logs with `llama logs`"));
+        return;
+    }
+    for m in &status.models {
+        println!(
+            "{}",
+            out::info(&format!("Loaded model: {}", out::bold_str(m.as_str())))
+        );
+    }
+}
+
+// ── lifecycle commands ────────────────────────────────────────────────
+
+pub fn cmd_start() -> Result<()> {
+    let cfg = load_cfg()?;
+    let mgr = svc();
+    if let Some(pid) = mgr.is_running() {
+        println!("{}", out::warn(&format!("Already running (PID {pid})")));
+        return Ok(());
+    }
+    // Make sure we have a unit file pointing at a real binary.
+    let state = State::load(&cfg)?;
+    let tag = state.active_tag.clone().ok_or_else(|| {
+        Error::invalid("no active build. Run `llama builds` or `llama update` first.")
+    })?;
+    let binary = cfg.build_binary(&tag);
+    if !binary.is_file() {
+        return Err(Error::not_found(format!(
+            "active binary missing: {binary:?}"
+        )));
+    }
+    install_unit(&cfg, &binary)?;
+    println!("{}", out::step("Starting service…"));
+    mgr.start()?;
+    if let Some(pid) = mgr.is_running() {
+        println!(
+            "{}",
+            out::ok(&format!("Started {}", out::green(format!("(PID {pid})"))))
+        );
+    } else {
+        println!("{}", out::warn("Process not detected yet — check logs."));
+    }
+    Ok(())
+}
+
+pub fn cmd_stop() -> Result<()> {
+    let mgr = svc();
+    if !mgr.is_loaded() {
+        println!("{}", out::warn("Service is already stopped"));
+        return Ok(());
+    }
+    let pid = mgr.is_running();
+    match pid {
+        Some(p) => println!("{}", out::step(&format!("Stopping service (PID {p})…"))),
+        None => println!("{}", out::step("Unloading service…")),
+    }
+    mgr.stop()?;
+    if !mgr.is_loaded() {
+        println!("{}", out::ok("Stopped"));
+    } else {
+        println!(
+            "{}",
+            out::err("Failed to stop — try `launchctl unload` / `systemctl --user stop` manually")
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_restart() -> Result<()> {
+    let cfg = load_cfg()?;
+    let mgr = svc();
+    if !mgr.is_loaded() {
+        // Treat as start
+        return cmd_start();
+    }
+    println!("{}", out::step("Restarting…"));
+    mgr.restart()?;
+    if let Some(pid) = mgr.is_running() {
+        println!(
+            "{}",
+            out::ok(&format!("Restarted {}", out::green(format!("(PID {pid})"))))
+        );
+        print_server_status(&cfg);
+    } else {
+        println!("{}", out::warn("Process not detected yet"));
+    }
+    Ok(())
+}
+
+pub fn cmd_reload() -> Result<()> {
+    let mgr = svc();
+    println!("{}", out::step("Reloading unit and restarting…"));
+    mgr.reload()?;
+    if let Some(pid) = mgr.is_running() {
+        println!(
+            "{}",
+            out::ok(&format!("Reloaded {}", out::green(format!("(PID {pid})"))))
+        );
+    } else {
+        println!("{}", out::warn("Process not detected yet"));
+    }
+    Ok(())
+}
+
+pub fn cmd_status() -> Result<()> {
+    let cfg = load_cfg()?;
+    let mgr = svc();
+    println!("\n{}", out::section("Service"));
+    println!("{}", out::divider());
+    if !mgr.is_loaded() {
+        println!("{}", out::warn("Service is not loaded"));
+    } else {
+        match mgr.is_running() {
+            Some(pid) => {
+                println!("{}", out::ok(&format!("Status {}", out::green("RUNNING"))));
+                println!(
+                    "{}",
+                    out::info(&format!("PID {}", out::bold_str(pid.to_string())))
+                );
+                if let Some(started) = process_started(pid) {
+                    println!("{}", out::info(&format!("Started {}", out::dim(started))));
+                }
+                if let Some(mem) = process_mem_gb(pid) {
+                    println!(
+                        "{}",
+                        out::info(&format!("Memory {}", out::bold_str(format!("{mem:.1} GB"))))
+                    );
+                }
+                if let Some(cpu) = process_cpu(pid) {
+                    println!(
+                        "{}",
+                        out::info(&format!("CPU {}", out::bold_str(format!("{cpu:.1}%"))))
+                    );
+                }
+            }
+            None => {
+                println!("{}", out::warn("Status STOPPED"));
+            }
+        }
+    }
+
+    let state = State::load(&cfg)?;
+    if state.active_tag.is_some() {
+        println!("\n{}", out::section("Build"));
+        println!("{}", out::divider());
+        if let Some(t) = &state.active_tag {
+            println!(
+                "{}",
+                out::info(&format!("Tag {}", out::bold_str(t.as_str())))
+            );
+        }
+        if let Some(b) = &state.active_binary {
+            println!(
+                "{}",
+                out::info(&format!("Binary {}", out::dim(pretty_path(b))))
+            );
+        }
+    }
+    print_presets_summary(&cfg.presets_path());
+    print_server_status(&cfg);
+
+    println!("\n{}", out::section("Logs"));
+    println!("{}", out::divider());
+    let (out_log, err_log) = mgr.log_paths();
+    println!(
+        "{}",
+        out::info(&format!("stdout {}", out::dim(pretty_path(&out_log))))
+    );
+    println!(
+        "{}",
+        out::info(&format!("stderr {}", out::dim(pretty_path(&err_log))))
+    );
+    if err_log.is_file() {
+        if let Ok(tail) = tail_lines(&err_log, 5) {
+            if !tail.trim().is_empty() {
+                println!("\n  {}", out::warn("Recent errors:"));
+                for line in tail.lines() {
+                    println!("    {}", out::dim(line));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_logs(args: &LogsArgs) -> Result<()> {
+    let mgr = svc();
+    let (out_log, err_log) = mgr.log_paths();
+    if !out_log.is_file() && !err_log.is_file() {
+        println!(
+            "{}",
+            out::warn("No log files yet. Start the service first.")
+        );
+        return Ok(());
+    }
+    println!("{}", out::dim("Tailing logs — Ctrl+C to exit"));
+    println!("{}", out::divider());
+
+    // Seed each with the requested number of lines.
+    if let Ok(seed) = tail_lines(&out_log, args.lines) {
+        for l in seed.lines() {
+            println!("{}", l);
+        }
+    }
+    if let Ok(seed) = tail_lines(&err_log, args.lines) {
+        for l in seed.lines() {
+            println!("{}", l);
+        }
+    }
+
+    if !args.follow {
+        return Ok(());
+    }
+
+    // Follow both files. On macOS/Linux we use a simple poll loop with sleep.
+    let mut pos_out = file_size(&out_log).unwrap_or(0);
+    let mut pos_err = file_size(&err_log).unwrap_or(0);
+    let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let r = running.clone();
+    ctrlc::set_handler(move || {
+        r.store(false, std::sync::atomic::Ordering::SeqCst);
+    })
+    .ok();
+    while running.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Some(p) = read_new(&out_log, &mut pos_out) {
+            print!("{p}");
+        }
+        if let Some(p) = read_new(&err_log, &mut pos_err) {
+            print!("{p}");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+// ── update / builds ──────────────────────────────────────────────────
+
+pub fn cmd_update() -> Result<()> {
+    let cfg = load_cfg()?;
+    println!("\n{}", out::section("Fetching latest release"));
+    println!("{}", out::divider());
+    let client = Client::new()?;
+    let releases = client.list_releases(1)?;
+    let rel = releases.first().ok_or_else(|| Error::api("no releases"))?;
+    let tag = rel.tag_name.clone();
+    println!(
+        "{}",
+        out::info(&format!("Latest release: {}", out::bold_str(tag.as_str())))
+    );
+
+    let bm = BuildManager::new(&cfg);
+    let active = bm.active()?;
+    let current_tag = active.as_ref().map(|b| b.tag.clone());
+    if Some(&tag) == current_tag.as_ref() {
+        println!("{}", out::ok("Already on the latest build"));
+        return Ok(());
+    }
+    if let Some(cur) = &current_tag {
+        println!(
+            "{}",
+            out::info(&format!("Current build:  {}", out::bold_str(cur.as_str())))
+        );
+    }
+
+    println!("\n{}", out::step(&format!("Downloading {tag}…")));
+    let b = bm.install(&tag)?;
+    println!(
+        "{}",
+        out::ok(&format!("Installed {}", out::bold_str(b.tag.as_str())))
+    );
+
+    activate_and_restart(&cfg, &tag)
+}
+
+pub fn cmd_builds(args: &BuildsArgs) -> Result<()> {
+    let cfg = load_cfg()?;
+    println!("\n{}", out::section("llama.cpp Releases"));
+    println!("{}", out::divider());
+    println!("{}", out::step("Fetching release list from GitHub…"));
+
+    let client = Client::new()?;
+    let releases = client.list_releases(args.limit)?;
+    if releases.is_empty() {
+        return Err(Error::api("no releases returned"));
+    }
+
+    let bm = BuildManager::new(&cfg);
+    let installed = bm.list_installed()?;
+    let active_tag = State::load(&cfg)?.active_tag;
+
+    println!("\n  {}", out::section("Available releases (newest first):"));
+    println!();
+    for (i, r) in releases.iter().enumerate() {
+        let marker = if active_tag.as_deref() == Some(&r.tag_name) {
+            "▶"
+        } else {
+            " "
+        };
+        let installed_mark: String = if installed.iter().any(|b| b.tag == r.tag_name) {
+            out::green("[installed]").to_string()
+        } else {
+            String::new()
+        };
+        let pre: String = if r.prerelease {
+            out::yellow(" [pre-release]").to_string()
+        } else {
+            String::new()
+        };
+        println!(
+            "  {} {:>2}  {}  {}{}{}",
+            marker,
+            i + 1,
+            style(&r.tag_name).cyan().bold(),
+            out::dim(&r.name),
+            pre,
+            installed_mark,
+        );
+    }
+
+    if args.latest {
+        // pick the first not installed
+        if let Some(r) = releases
+            .iter()
+            .find(|r| !installed.iter().any(|b| b.tag == r.tag_name))
+        {
+            return select_and_install(&cfg, &r.tag_name);
+        }
+        println!(
+            "\n{}",
+            out::ok("All fetched releases are already installed")
+        );
+        return Ok(());
+    }
+
+    println!("\n{}", out::divider());
+    println!("  {}", out::section("Select a build to install and use"));
+    println!("{}", out::divider());
+    println!("  Enter number, tag name, or q to cancel:");
+    print!("  {} ", style("›").magenta().bold());
+    use std::io::Write;
+    std::io::stdout().flush().ok();
+    let mut buf = String::new();
+    std::io::stdin().read_line(&mut buf)?;
+    let sel = buf.trim();
+
+    if sel.is_empty() || sel == "q" {
+        println!("{}", out::warn("Cancelled."));
+        return Ok(());
+    }
+    let chosen = if let Ok(n) = sel.parse::<usize>() {
+        if n == 0 || n > releases.len() {
+            return Err(Error::invalid(format!("invalid number: {sel}")));
+        }
+        releases[n - 1].tag_name.clone()
+    } else {
+        // partial tag match
+        releases
+            .iter()
+            .find(|r| r.tag_name == sel || r.tag_name.contains(sel))
+            .ok_or_else(|| Error::invalid(format!("tag not found: {sel}")))?
+            .tag_name
+            .clone()
+    };
+    select_and_install(&cfg, &chosen)
+}
+
+fn select_and_install(cfg: &ConfigFile, tag: &str) -> Result<()> {
+    println!();
+    println!(
+        "{}",
+        out::info(&format!("Selected: {}", out::bold_str(tag)))
+    );
+    let bm = BuildManager::new(cfg);
+    let binary = cfg.build_binary(tag);
+    if binary.is_file() {
+        println!("{}", out::warn("Already installed. Setting as active."));
+        return activate_and_restart(cfg, tag);
+    }
+    let _ = bm.install(tag)?;
+    activate_and_restart(cfg, tag)
+}
+
+// ── build subcommands ────────────────────────────────────────────────
+
+pub fn cmd_build_list() -> Result<()> {
+    let cfg = load_cfg()?;
+    let bm = BuildManager::new(&cfg);
+    let builds = bm.list_installed()?;
+    let state = State::load(&cfg)?;
+    println!("\n{}", out::section("Installed builds"));
+    println!("{}", out::divider());
+    if builds.is_empty() {
+        println!(
+            "{}",
+            out::warn("No builds installed. Run `llama update` or `llama builds`.")
+        );
+        return Ok(());
+    }
+    for b in &builds {
+        let size = bm.size_of(&b.tag);
+        let marker = if state.active_tag.as_deref() == Some(&b.tag) {
+            "▶"
+        } else {
+            " "
+        };
+        let size_s = human_bytes(size);
+        println!(
+            "  {} {}  {}",
+            marker,
+            style(&b.tag).cyan().bold(),
+            out::dim(format!("({size_s}) {}", pretty_path(&b.dir))),
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_build_use(tag: &str) -> Result<()> {
+    let cfg = load_cfg()?;
+    let bm = BuildManager::new(&cfg);
+    let binary = cfg.build_binary(tag);
+    if !binary.is_file() {
+        println!(
+            "{}",
+            out::step(&format!("Build {tag} not installed; downloading…"))
+        );
+        bm.install(tag)?;
+    }
+    activate_and_restart(&cfg, tag)
+}
+
+pub fn cmd_build_remove(tag: &str, yes: bool) -> Result<()> {
+    let cfg = load_cfg()?;
+    let bm = BuildManager::new(&cfg);
+    if !bm.list_installed()?.iter().any(|b| b.tag == tag) {
+        return Err(Error::not_found(format!("build `{tag}`")));
+    }
+    if !yes
+        && !confirm(&format!(
+            "Remove build {tag}? This deletes {} on disk.",
+            pretty_path(&cfg.build_dir(tag))
+        ))?
+    {
+        println!("{}", out::warn("Cancelled."));
+        return Ok(());
+    }
+    bm.remove(tag)?;
+    println!("{}", out::ok(&format!("Removed {tag}")));
+    Ok(())
+}
+
+pub fn cmd_build_clean(keep: usize, yes: bool) -> Result<()> {
+    let cfg = load_cfg()?;
+    let bm = BuildManager::new(&cfg);
+    let builds = bm.list_installed()?;
+    let keep = keep.min(builds.len());
+    if builds.len() <= keep {
+        println!("{}", out::ok("Nothing to clean."));
+        return Ok(());
+    }
+    let to_remove: Vec<String> = builds.iter().skip(keep).map(|b| b.tag.clone()).collect();
+    if !yes {
+        println!("Will remove (keeping {keep} most recent):");
+        for t in &to_remove {
+            println!("  - {}", t);
+        }
+        if !confirm("Proceed?")? {
+            println!("{}", out::warn("Cancelled."));
+            return Ok(());
+        }
+    }
+    for t in &to_remove {
+        if let Err(e) = bm.remove(t) {
+            println!("{}", out::err(&format!("remove {t}: {e}")));
+        }
+    }
+    println!("{}", out::ok("Done"));
+    Ok(())
+}
+
+pub fn cmd_build_path(tag: Option<&str>) -> Result<()> {
+    let cfg = load_cfg()?;
+    let bm = BuildManager::new(&cfg);
+    let build = match tag {
+        Some(t) => bm
+            .list_installed()?
+            .into_iter()
+            .find(|b| b.tag == t)
+            .ok_or_else(|| Error::not_found(format!("build `{t}`")))?,
+        None => bm
+            .active()?
+            .ok_or_else(|| Error::not_found("no active build"))?,
+    };
+    println!("{}", build.binary.display());
+    Ok(())
+}
+
+// ── preset subcommands ───────────────────────────────────────────────
+
+pub fn cmd_preset_list() -> Result<()> {
+    let cfg = load_cfg()?;
+    let pf = presets::load_for(&cfg)?;
+    println!("\n{}", out::section("Presets"));
+    println!("{}", out::divider());
+    println!(
+        "{}",
+        out::info(&format!("File: {}", out::dim(pretty_path(&pf.path))))
+    );
+    println!("{}", out::divider());
+    if pf.presets.is_empty() {
+        println!("{}", out::warn("No presets. Run `llama preset add`."));
+        return Ok(());
+    }
+    for (i, p) in pf.presets.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        print_preset_row(&PresetSummary::from_preset(p));
+    }
+    Ok(())
+}
+
+pub fn cmd_preset_show(name: &str) -> Result<()> {
+    let cfg = load_cfg()?;
+    let pf = presets::load_for(&cfg)?;
+    let p = pf
+        .find(name)
+        .ok_or_else(|| Error::not_found(format!("preset `{name}`")))?;
+    let s = PresetSummary::from_preset(p);
+    println!("\n  {}", style(&s.name).bold());
+    println!("{}", out::divider());
+    for (k, v) in &p.kv {
+        println!("  {}={}", style(k).cyan(), v);
+    }
+    println!();
+    print_preset_row(&s);
+    Ok(())
+}
+
+pub fn cmd_preset_add() -> Result<()> {
+    let cfg = load_cfg()?;
+    editor::wizard_add(&cfg)
+}
+
+pub fn cmd_preset_edit(name: Option<&str>) -> Result<()> {
+    let cfg = load_cfg()?;
+    if let Some(n) = name {
+        return editor::wizard_edit(&cfg, n);
+    }
+    let pf = presets::load_for(&cfg)?;
+    let pick = editor::pick_preset(&pf)?.ok_or_else(|| Error::invalid("no presets to edit"))?;
+    let n = pick.name.clone();
+    editor::wizard_edit(&cfg, &n)
+}
+
+pub fn cmd_preset_remove(name: &str, yes: bool) -> Result<()> {
+    let cfg = load_cfg()?;
+    let mut pf = presets::load_for(&cfg)?;
+    if pf.find(name).is_none() {
+        return Err(Error::not_found(format!("preset `{name}`")));
+    }
+    if !yes && !confirm(&format!("Remove preset `{name}`?"))? {
+        println!("{}", out::warn("Cancelled."));
+        return Ok(());
+    }
+    pf.remove(name)?;
+    pf.save()?;
+    println!("{}", out::ok(&format!("Removed preset `{name}`")));
+    Ok(())
+}
+
+pub fn cmd_preset_path() -> Result<()> {
+    let cfg = load_cfg()?;
+    println!("{}", cfg.presets_path().display());
+    Ok(())
+}
+
+pub fn cmd_preset_reveal() -> Result<()> {
+    let cfg = load_cfg()?;
+    let path = cfg.presets_path();
+    if !path.is_file() {
+        return Err(Error::not_found(format!(
+            "presets file: {}",
+            path.display()
+        )));
+    }
+    let parent = path.parent().unwrap_or(&path);
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(parent).status()?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(parent)
+            .status()?;
+    }
+    Ok(())
+}
+
+// ── config subcommands ───────────────────────────────────────────────
+
+pub fn cmd_config_show() -> Result<()> {
+    let cfg = load_cfg()?;
+    println!("\n{}", out::section("Configuration"));
+    println!("{}", out::divider());
+    println!("{}:    {}", out::dim("home"), pretty_path(&cfg.home));
+    println!("{}:       {}", out::dim("host"), cfg.host);
+    println!("{}:       {}", out::dim("port"), cfg.port);
+    println!(
+        "{}: {}",
+        out::dim("presets_file"),
+        pretty_path(&cfg.presets_path())
+    );
+    println!(
+        "{}:    {}",
+        out::dim("models_dir"),
+        pretty_path(&cfg.models_dir)
+    );
+    println!("{}:  {}", out::dim("auto_restart"), cfg.auto_restart);
+    println!("{}:   {}", out::dim("keep_builds"), cfg.keep_builds);
+    let mgr = svc();
+    println!("{}:  {}", out::dim("service"), mgr.backend_name());
+    println!(
+        "{}:    {}",
+        out::dim("unit_file"),
+        pretty_path(&mgr.unit_path())
+    );
+    let (so, se) = mgr.log_paths();
+    println!("{}:    {}", out::dim("stdout_log"), pretty_path(&so));
+    println!("{}:    {}", out::dim("stderr_log"), pretty_path(&se));
+    Ok(())
+}
+
+pub fn cmd_config_path() -> Result<()> {
+    let cfg = load_cfg()?;
+    println!("{}", cfg.home.join("config.toml").display());
+    Ok(())
+}
+
+pub fn cmd_config_edit() -> Result<()> {
+    let cfg = load_cfg()?;
+    let path = cfg.home.join("config.toml");
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());
+    let status = std::process::Command::new(&editor).arg(&path).status()?;
+    if !status.success() {
+        return Err(Error::service(format!("$EDITOR exited {status}")));
+    }
+    Ok(())
+}
+
+pub fn cmd_config_set(key: &str, value: &str) -> Result<()> {
+    let cfg = load_cfg()?;
+    let path = cfg.home.join("config.toml");
+    let mut doc: toml::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| toml::from_str(&s).ok())
+        .unwrap_or_else(|| {
+            let mut t = toml::value::Table::new();
+            t.insert(
+                "home".into(),
+                toml::Value::String(cfg.home.display().to_string()),
+            );
+            toml::Value::Table(t)
+        });
+    let table = doc
+        .as_table_mut()
+        .ok_or_else(|| Error::config("config root is not a table"))?;
+    match key {
+        "host" => table.insert("host".into(), toml::Value::String(value.into())),
+        "port" => {
+            let n: u16 = value
+                .parse()
+                .map_err(|_| Error::invalid("port must be u16"))?;
+            table.insert("port".into(), toml::Value::Integer(n as i64))
+        }
+        "presets_file" => table.insert("presets_file".into(), toml::Value::String(value.into())),
+        "models_dir" => table.insert("models_dir".into(), toml::Value::String(value.into())),
+        "auto_restart" => {
+            let b: bool = value
+                .parse()
+                .map_err(|_| Error::invalid("auto_restart must be true/false"))?;
+            table.insert("auto_restart".into(), toml::Value::Boolean(b))
+        }
+        "keep_builds" => {
+            let n: usize = value
+                .parse()
+                .map_err(|_| Error::invalid("keep_builds must be integer"))?;
+            table.insert("keep_builds".into(), toml::Value::Integer(n as i64))
+        }
+        other => return Err(Error::invalid(format!("unknown config key `{other}`"))),
+    };
+    let txt = toml::to_string_pretty(&doc).map_err(|e| Error::config(format!("serialize: {e}")))?;
+    std::fs::write(&path, txt)?;
+    println!("{}", out::ok(&format!("Set {key} = {value}")));
+    Ok(())
+}
+
+pub fn cmd_config_get(key: &str) -> Result<()> {
+    let cfg = load_cfg()?;
+    let v = match key {
+        "home" => cfg.home.display().to_string(),
+        "host" => cfg.host,
+        "port" => cfg.port.to_string(),
+        "presets_file" => cfg.presets_path().display().to_string(),
+        "models_dir" => cfg.models_dir.display().to_string(),
+        "auto_restart" => cfg.auto_restart.to_string(),
+        "keep_builds" => cfg.keep_builds.to_string(),
+        other => return Err(Error::invalid(format!("unknown config key `{other}`"))),
+    };
+    println!("{v}");
+    Ok(())
+}
+
+// ── doctor / completions ─────────────────────────────────────────────
+
+pub fn cmd_doctor() -> Result<()> {
+    let cfg = load_cfg()?;
+    let bm = BuildManager::new(&cfg);
+    let mgr = svc();
+    let mut ok_count = 0usize;
+    let mut warn_count = 0usize;
+    println!("\n{}", out::section("llama doctor"));
+    println!("{}", out::divider());
+
+    check(
+        "config home exists",
+        cfg.home.is_dir(),
+        &mut ok_count,
+        &mut warn_count,
+    );
+    check(
+        "builds dir exists",
+        cfg.builds_dir().is_dir(),
+        &mut ok_count,
+        &mut warn_count,
+    );
+
+    let state = State::load(&cfg)?;
+    if let Some(tag) = &state.active_tag {
+        let b = cfg.build_binary(tag);
+        check(
+            &format!("active build `{tag}` present"),
+            b.is_file(),
+            &mut ok_count,
+            &mut warn_count,
+        );
+    } else {
+        println!("{}", out::warn("no active build"));
+        warn_count += 1;
+    }
+
+    if let Ok(Some(b)) = bm.active() {
+        println!(
+            "{}",
+            out::info(&format!("active: {} ({})", b.tag, pretty_path(&b.binary)))
+        );
+    }
+
+    check(
+        "unit file present",
+        mgr.unit_path().is_file(),
+        &mut ok_count,
+        &mut warn_count,
+    );
+    if let Some(pid) = mgr.is_running() {
+        println!("{}", out::ok(&format!("service running (PID {pid})")));
+        ok_count += 1;
+    } else {
+        println!("{}", out::warn("service not running"));
+        warn_count += 1;
+    }
+
+    let pf = presets::load_for(&cfg)?;
+    let missing: Vec<&str> = pf
+        .presets
+        .iter()
+        .filter(|p| {
+            p.model_path()
+                .map(|m| !PathBuf::from(m).is_file())
+                .unwrap_or(true)
+        })
+        .map(|p| p.name.as_str())
+        .collect();
+    if missing.is_empty() {
+        println!("{}", out::ok("all preset model files exist"));
+        ok_count += 1;
+    } else {
+        println!(
+            "{}",
+            out::warn(&format!(
+                "{} preset(s) with missing model files: {}",
+                missing.len(),
+                missing.join(", ")
+            ))
+        );
+        warn_count += 1;
+    }
+
+    let sc = ServerClient::new(&cfg.host, cfg.port);
+    if sc.health() == Some(200) {
+        println!("{}", out::ok("server HTTP reachable"));
+        ok_count += 1;
+    } else {
+        println!(
+            "{}",
+            out::warn(&format!("server HTTP not reachable on port {}", cfg.port))
+        );
+        warn_count += 1;
+    }
+
+    println!();
+    println!(
+        "{} passed · {} warnings",
+        out::green(ok_count.to_string()),
+        out::yellow(warn_count.to_string())
+    );
+    Ok(())
+}
+
+fn check(label: &str, cond: bool, ok_count: &mut usize, warn_count: &mut usize) {
+    if cond {
+        println!("{} {}", out::green("✔"), label);
+        *ok_count += 1;
+    } else {
+        println!("{} {}", out::red("✖"), label);
+        *warn_count += 1;
+    }
+}
+
+pub fn cmd_completions(shell: Shell) -> Result<()> {
+    use clap::CommandFactory;
+    use std::io::Write;
+    let mut cmd = Cli::command();
+    let bin = "llama";
+    let mut script: Vec<u8> = Vec::new();
+    match shell {
+        Shell::Bash => {
+            clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, bin, &mut script)
+        }
+        Shell::Zsh => {
+            clap_complete::generate(clap_complete::Shell::Zsh, &mut cmd, bin, &mut script)
+        }
+        Shell::Fish => {
+            clap_complete::generate(clap_complete::Shell::Fish, &mut cmd, bin, &mut script)
+        }
+        Shell::Powershell => {
+            clap_complete::generate(clap_complete::Shell::PowerShell, &mut cmd, bin, &mut script)
+        }
+        Shell::Elvish => {
+            clap_complete::generate(clap_complete::Shell::Elvish, &mut cmd, bin, &mut script)
+        }
+    }
+    std::io::stdout().write_all(&script).map_err(Error::Io)?;
+    Ok(())
+}
+
+// ── small utilities ───────────────────────────────────────────────────
+
+fn confirm(prompt: &str) -> Result<bool> {
+    dialoguer::Confirm::new()
+        .with_prompt(prompt)
+        .default(false)
+        .interact()
+        .map_err(|e| Error::invalid(format!("input: {e}")))
+}
+
+fn file_size(p: &PathBuf) -> Option<u64> {
+    std::fs::metadata(p).ok().map(|m| m.len())
+}
+
+fn read_new(p: &PathBuf, pos: &mut u64) -> Option<String> {
+    let meta = std::fs::metadata(p).ok()?;
+    if meta.len() < *pos {
+        // truncated/rotated
+        *pos = 0;
+    }
+    if meta.len() == *pos {
+        return None;
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p).ok()?;
+    f.seek(SeekFrom::Start(*pos)).ok()?;
+    let mut s = String::new();
+    f.read_to_string(&mut s).ok()?;
+    *pos = meta.len();
+    Some(s)
+}
+
+fn tail_lines(p: &PathBuf, n: usize) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p)?;
+    let mut s = String::new();
+    f.read_to_string(&mut s)?;
+    let lines: Vec<&str> = s.lines().collect();
+    let start = lines.len().saturating_sub(n);
+    Ok(lines[start..].join("\n"))
+}
+
+#[cfg(target_os = "macos")]
+fn process_started(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+#[cfg(target_os = "linux")]
+fn process_started(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn process_mem_gb(pid: u32) -> Option<f64> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "rss="])
+        .output()
+        .ok()?;
+    let kb: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(kb / 1024.0 / 1024.0)
+}
+#[cfg(target_os = "linux")]
+fn process_mem_gb(pid: u32) -> Option<f64> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "rss="])
+        .output()
+        .ok()?;
+    let kb: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(kb / 1024.0 / 1024.0)
+}
+
+#[cfg(target_os = "macos")]
+fn process_cpu(pid: u32) -> Option<f64> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "%cpu="])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+#[cfg(target_os = "linux")]
+fn process_cpu(pid: u32) -> Option<f64> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "%cpu="])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
