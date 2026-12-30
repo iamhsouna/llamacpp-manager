@@ -30,8 +30,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: cargo clippy (tui)
+        run: cargo clippy --features tui --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --all-targets --no-fail-fast
+      - name: cargo test (tui)
+        run: cargo test --features tui --all-targets --no-fail-fast
       - name: cargo build --release
         run: cargo build --release
 

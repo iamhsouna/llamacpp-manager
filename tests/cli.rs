@@ -57,3 +57,16 @@ fn completions_bash_emits_script() {
 fn doctor_runs_in_isolated_home() {
     isolated_cmd().args(["doctor"]).assert().success();
 }
+
+#[test]
+fn home_flag_overrides_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let custom = dir.path().join("custom-home");
+    let mut cmd = Command::cargo_bin("llamacpp-manager").unwrap();
+    cmd.env_remove("LLAMA_HOME")
+        .env("HOME", dir.path())
+        .args(["--home", custom.to_str().unwrap(), "config", "get", "home"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(custom.to_str().unwrap()));
+}

@@ -39,6 +39,10 @@ fn main() {
 }
 
 fn real_main(cli: &Cli) -> Result<()> {
+    if let Some(home) = &cli.home {
+        std::env::set_var("LLAMA_HOME", home);
+    }
+
     if !cli.quiet {
         // Optional banner for human-facing commands; suppress for "list" commands.
         let show_banner = matches!(

@@ -60,12 +60,12 @@ $ llamacpp-manager tui
 ┌──────────────────────────────────────────────────────────────┐
 │ llamacpp-manager │ build: b9484 │ ● running │ 0.0.0.0:8080   │
 ├──────────┬───────────────────────────────────────────────────┤
-│ ▸ Builds │  ▶ b9484  (12.4 MB)                              │
-│   Presets│    b9483  (12.4 MB)                              │
-│   Server │    b9481  (12.4 MB)                              │
-│   Logs   │  [F] [FOLLOW]                                     │
+│ ▸ Builds │  ▶ b9484  (12.4 M)                                │
+│   Presets│    b9483  (12.4 M)                                │
+│   Server │    b9481  (12.4 M)                                │
+│   Logs   │                                                   │
 ├──────────┴───────────────────────────────────────────────────┤
-│ [Enter] switch · [d] remove · [r] refresh · [?] help · [q]  │
+│ [Enter] switch · [d] remove · [r] refresh · [?] help · [q]   │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -78,7 +78,8 @@ $ llamacpp-manager tui
   `builds/`
 - `build clean --keep N` trims old builds while preserving the
   active one
-- Verifies the binary's SHA / layout after extraction
+- Extracts zip/tar.gz archives, flattens the layout, sets
+  executable permissions, and verifies `llama-server` is present
 
 ### Service lifecycle
 
@@ -119,11 +120,10 @@ $ llamacpp-manager tui
 
 ### Developer-friendly
 
-- Zero runtime Python — everything is native Rust, statically
-  linked (rustls, miniz_oxide, no C deps)
+- Zero runtime Python — pure-Rust TLS and archive handling
+  (`rustls`, `miniz_oxide`, `tar`, `zip`; no OpenSSL dependency)
 - Shell completions for bash, zsh, fish, PowerShell, and Elvish
 - `--home` / `LLAMA_HOME` to override the data directory
-- `--json` output on the way (planned; see roadmap)
 - Auto-detects the legacy `~/custom-llama` install from the
   original `llama.sh` script — no manual migration needed
 
@@ -251,10 +251,14 @@ Layout under that root:
 │   │   └── llama-server
 │   └── llama-b9484/
 ├── state/active.json
-├── logs/llamacpp.log
+├── logs/
 ├── presets/presets.ini
 └── config.toml
 ```
+
+Service stdout/stderr logs are written to `~/Library/Logs/llamacpp.{log,err}`
+on macOS and `${XDG_DATA_HOME:-~/.local/share}/llama/logs/llamacpp.{log,err}`
+on Linux (inspect exact paths with `llamacpp-manager config show`).
 
 Inspect or edit with:
 
@@ -357,9 +361,9 @@ from a daemon. SSH sessions are fine; `nohup` is not.
 
 **The terminal looks broken after the TUI crashes.**
 Run `reset` (or `stty sane` on most systems) to restore your
-terminal. The TUI installs a panic guard in `setup_terminal` and
-restores raw mode + alt screen on the way out, but a `kill -9`
-will skip that path.
+terminal. The TUI restores raw mode and exits the alternate screen
+on normal exit and errors, though an unhandled panic or `kill -9`
+can skip cleanup.
 
 **`doctor` says the service is loaded but nothing's responding on
 the port.**
